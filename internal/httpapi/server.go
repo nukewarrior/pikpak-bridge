@@ -365,12 +365,14 @@ func (s *Server) getTask(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "get task")
 		return
 	}
-	    state, err:=s.store.CacheState(r.Context(),task.PikPakAccountID,task.PikPakRootFileID)
-    if err!=nil {writeError(w,http.StatusInternalServerError,"cache state lookup failed");return}
-    writeJSON(w,http.StatusOK,struct {
-        domain.Task
-        CacheState string `json:"pikpak_cache_state"`
-    }{Task:task,CacheState:state})
+	state, err := s.store.CacheState(r.Context(), task.PikPakAccountID, task.PikPakRootFileID)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "cache state lookup failed")
+		return
+	}
+	view := s.taskResponses([]domain.Task{task})[0]
+	view.CacheState = state
+	writeJSON(w, http.StatusOK, view)
 }
 
 func (s *Server) getTaskDownloads(w http.ResponseWriter, r *http.Request) {
@@ -532,7 +534,42 @@ func (s *Server) listTasks(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "list tasks")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"tasks": tasks})
+	writeJSON(w, http.StatusOK, map[string]any{"tasks": s.taskResponses(tasks)})
+}
+
+type taskResponse struct {
+	domain.Task
+	PikPakAccountName string `json:"pikpak_account_name,omitempty"`
+	Aria2InstanceName string `json:"aria2_instance_name,omitempty"`
+	CacheState        string `json:"pikpak_cache_state,omitempty"`
+}
+
+func (s *Server) taskResponses(tasks []domain.Task) []taskResponse {
+	var cfg *config.Config
+	if s.runtime != nil && s.runtime.Configured() {
+		cfg = s.runtime.CurrentConfig()
+	}
+
+	accountNames := make(map[string]string)
+	aria2Names := make(map[string]string)
+	if cfg != nil {
+		for _, account := range cfg.PikPak.Accounts {
+			accountNames[account.ID] = account.Name
+		}
+		for _, instance := range cfg.Aria2.Instances {
+			aria2Names[instance.ID] = instance.Name
+		}
+	}
+
+	views := make([]taskResponse, len(tasks))
+	for i, task := range tasks {
+		views[i] = taskResponse{
+			Task:              task,
+			PikPakAccountName: accountNames[task.PikPakAccountID],
+			Aria2InstanceName: aria2Names[task.Aria2InstanceID],
+		}
+	}
+	return views
 }
 
 type accountStatusView struct {

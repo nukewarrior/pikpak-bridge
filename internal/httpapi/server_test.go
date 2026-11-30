@@ -653,3 +653,79 @@ func TestQuotaSummaryEndpoints(t *testing.T) {
 		t.Fatalf("expected one refresh request, got %d", runtime.quotaRefreshes)
 	}
 }
+
+
+func TestTaskListAndDetailIncludeConfiguredResourceNames(t *testing.T) {
+	db := openTestStore(t)
+	cfg := testConfig()
+	runtime := &fakeRuntime{configured: true, cfg: cfg, targets: cfg.Targets}
+	server := New(db, WithRuntime(runtime))
+
+	now := time.Now().UTC()
+	task := domain.Task{
+		ID:              "task-resource-names",
+		Source:          "https://example.invalid/file",
+		SourceType:      "https",
+		SourceKey:       "url:task-resource-names",
+		Name:            "Test download",
+		TargetID:        "movies",
+		TargetName:      "Movies",
+		Aria2InstanceID: "nas",
+		PikPakAccountID: "pp01",
+		PikPakRootFileID: "root-file",
+		Status:          domain.TaskCompleted,
+		CreatedAt:       now,
+		UpdatedAt:       now,
+		CompletedAt:     &now,
+	}
+	if err := db.CreateTask(context.Background(), task); err != nil {
+		t.Fatal(err)
+	}
+
+	listResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(listResponse, httptest.NewRequest(http.MethodGet, "/api/v1/tasks?limit=10", nil))
+	if listResponse.Code != http.StatusOK {
+		t.Fatalf("list tasks: want 200, got %d: %s", listResponse.Code, listResponse.Body.String())
+	}
+	var list struct {
+		Tasks []struct {
+			Aria2InstanceID   string `json:"aria2_instance_id"`
+			Aria2InstanceName string `json:"aria2_instance_name"`
+			PikPakAccountID   string `json:"pikpak_account_id"`
+			PikPakAccountName string `json:"pikpak_account_name"`
+		} `json:"tasks"`
+	}
+	if err := json.Unmarshal(listResponse.Body.Bytes(), &list); err != nil {
+		t.Fatal(err)
+	}
+	if len(list.Tasks) != 1 {
+		t.Fatalf("want one task, got %d: %s", len(list.Tasks), listResponse.Body.String())
+	}
+	got := list.Tasks[0]
+	if got.Aria2InstanceID != "nas" || got.Aria2InstanceName != "NAS" {
+		t.Fatalf("aria2 ID/name mismatch: %#v", got)
+	}
+	if got.PikPakAccountID != "pp01" || got.PikPakAccountName != "Primary" {
+		t.Fatalf("PikPak account ID/name mismatch: %#v", got)
+	}
+
+	detailResponse := httptest.NewRecorder()
+	server.Handler().ServeHTTP(detailResponse, httptest.NewRequest(http.MethodGet, "/api/v1/tasks/"+task.ID, nil))
+	if detailResponse.Code != http.StatusOK {
+		t.Fatalf("get task: want 200, got %d: %s", detailResponse.Code, detailResponse.Body.String())
+	}
+	var detail struct {
+		Aria2InstanceName string `json:"aria2_instance_name"`
+		PikPakAccountName string `json:"pikpak_account_name"`
+		CacheState        string `json:"pikpak_cache_state"`
+	}
+	if err := json.Unmarshal(detailResponse.Body.Bytes(), &detail); err != nil {
+		t.Fatal(err)
+	}
+	if detail.Aria2InstanceName != "NAS" || detail.PikPakAccountName != "Primary" {
+		t.Fatalf("task detail did not include configured resource names: %#v", detail)
+	}
+	if detail.CacheState != "UNKNOWN" {
+		t.Fatalf("task detail lost its existing cache state field: %#v", detail)
+	}
+}
