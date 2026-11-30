@@ -587,3 +587,102 @@ func TestCancellationWaitsForRetrySubmissionAndStopsTheAcceptedDownload(t *testi
 		t.Fatalf("cloud cleanup did not complete after retry submission: cancel=%d delete=%d", provider.attempts, provider.deleted)
 	}
 }
+
+
+func TestCancellationAfterAria2FailureBeforeRetrySubmission(t *testing.T) {
+	db, err := store.Open(t.TempDir() + "/failure-before-retry-cancel.db")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	const taskID = "failure-before-retry-cancel"
+	createCancellationTask(t, db, taskID)
+	task, err := db.GetTask(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	task.Status = domain.TaskAria2Downloading
+	task.PikPakAccountID = "pp1"
+	task.PikPakTaskID = "remote-task-" + taskID
+	task.PikPakRootFileID = "root-" + taskID
+	if err := db.SaveTask(context.Background(), &task, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.ReplaceRemoteFiles(context.Background(), taskID, []domain.RemoteFile{{
+		TaskID: taskID, PikPakFileID: "file-" + taskID, Name: "movie.mkv",
+		RelativePath: "movie.mkv", Size: 123,
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.EnsureDownloads(context.Background(), taskID, "a1", func(string, string) string {
+		return "0123456789abcdef"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	downloads, err := db.ListDownloads(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldGID := downloads[0].Aria2GID
+	downloads[0].Status = domain.DownloadSubmitted
+	downloads[0].NextAttemptAt = timePtr(time.Now().UTC().Add(-time.Second))
+	if err := db.SaveDownload(context.Background(), &downloads[0]); err != nil {
+		t.Fatal(err)
+	}
+
+	backend := &missingGIDAria2{fakeAria2: fakeAria2{
+		statusByGID: map[string]aria2.Status{
+			oldGID: {
+				GID: oldGID, Status: "error", TotalLength: "123", CompletedLength: "0",
+				ErrorCode: "1", ErrorMessage: "No URI available",
+			},
+		},
+	}}
+	ariaWorker := NewAria2(db, fakeURLProvider{}, backend, Aria2Options{
+		StatusInterval: time.Hour, RetryInterval: time.Hour, MaxRetry: 3,
+	})
+	if err := ariaWorker.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+
+	downloads, err = db.ListDownloads(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nextGID := retryGID(oldGID)
+	if downloads[0].Aria2GID != nextGID || downloads[0].Status != domain.DownloadPending {
+		t.Fatalf("aria2 failure did not persist the reserved retry GID: %#v", downloads[0])
+	}
+	if downloads[0].NextAttemptAt == nil || !downloads[0].NextAttemptAt.After(time.Now().UTC()) {
+		t.Fatalf("retry was not deferred before cancellation: %#v", downloads[0].NextAttemptAt)
+	}
+	if backend.addCalls != 0 {
+		t.Fatalf("retry GID was submitted before its scheduled time: %d add calls", backend.addCalls)
+	}
+
+	if _, err := db.RequestCancel(context.Background(), taskID); err != nil {
+		t.Fatal(err)
+	}
+	provider := &flakyCancellationProvider{}
+	canceller := NewCanceller(db, provider, backend, CancelOptions{})
+	if err := canceller.RunOnce(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	got, err := db.GetTask(context.Background(), taskID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Status != domain.TaskCancelled {
+		t.Fatalf("cancellation after retry reservation did not finish: %s (%s)", got.Status, got.Error)
+	}
+	if len(backend.told) != 2 || backend.told[0] != oldGID || backend.told[1] != nextGID {
+		t.Fatalf("unexpected tellStatus sequence; want old then reserved next GID, got %v", backend.told)
+	}
+	if status, ok := backend.statusByGID[oldGID]; !ok || status.Status != "error" {
+		t.Fatalf("old failed aria2 record should remain under existing history semantics: %#v", backend.statusByGID)
+	}
+	if provider.attempts != 1 || provider.deleted != 1 {
+		t.Fatalf("cloud cleanup did not continue after missing retry GID: cancel=%d delete=%d", provider.attempts, provider.deleted)
+	}
+}
