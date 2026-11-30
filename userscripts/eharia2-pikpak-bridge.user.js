@@ -1828,7 +1828,7 @@ class SendTaskButton {
             const dir = await chooseAria2Directory(ariaClient.rpc, this.fileInfo);
             if(dir === null) return;
             this.showLoading();
-            const id = await submitToAria2(getTorrentLink(this.link), dir);
+            const id = await submitToAria2(await getTorrentLink(this.link), dir);
             Tool.setTaskId(this.gid, id);
             this.showMessage("成功");
         } catch (error) {
@@ -2653,7 +2653,7 @@ async function torrentsPopDetail(btButtonBox, gid = GID, token = TOKEN, buttonLe
                                     ariaButton.innerHTML = SVG_LOADING_ICON;
                                     const link = ariaButton.dataset.link;
                                     const torrentGid = parseInt(ariaButton.dataset.gid, 10);
-                                    const taskId = await submitToAria2(getTorrentLink(link), dir);
+                                    const taskId = await submitToAria2(await getTorrentLink(link), dir);
                                     Tool.setTaskId(torrentGid, taskId);
                                     ariaButton.innerHTML = "✔";
                                     setTimeout(() => {
@@ -2710,9 +2710,11 @@ function torrentLinkForceEhTracker (link) {
     return `https://ehtracker.org/get/${info.trackerId}/${info.hash}.torrent`;
 }
 
-function getTorrentLink(link) {
+async function getTorrentLink(link) {
     if(gmc.get('USE_MAGNET')) {
-        return torrentLink2magnet(link) || link;
+        // Read the actual torrent metadata and calculate the BTIH from its exact info bytes.
+        // Never fall back to the .torrent URL when magnet conversion is requested.
+        return bridgeMagnetFromTorrentLink(link);
     }
     if(link.includes('exhentai.org') && gmc.get('REPLACE_EX_TORRENT_URL')) {
         return torrentLinkForceEhTracker(link) || link;
