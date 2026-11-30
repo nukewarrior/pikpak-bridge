@@ -95,12 +95,17 @@ type rpcRequest struct {
 
 type rpcResponse struct {
 	Result json.RawMessage `json:"result"`
-	Error  *rpcError       `json:"error,omitempty"`
+	Error  *RPCError      `json:"error,omitempty"`
 }
 
-type rpcError struct {
-	Code    int    `json:"code"`
-	Message string `json:"message"`
+type RPCError struct {
+	Code       int
+	Message    string
+	HTTPStatus int
+}
+
+func (e *RPCError) Error() string {
+	return fmt.Sprintf("aria2 rpc error %d: %s", e.Code, e.Message)
 }
 
 func (c *Client) call(ctx context.Context, method string, params []any, out any) error {
@@ -138,10 +143,10 @@ func (c *Client) multiCall(ctx context.Context, calls []methodCall) ([]json.RawM
 }
 
 func parseMultiResult(raw json.RawMessage, out any) error {
-	var failure rpcError
+	var failure RPCError
 	if len(raw) > 0 && raw[0] == '{' {
 		if err := json.Unmarshal(raw, &failure); err != nil { return err }
-		return fmt.Errorf("aria2 rpc error %d: %s", failure.Code, failure.Message)
+		return &failure
 	}
 	var values []json.RawMessage
 	if err := json.Unmarshal(raw, &values); err != nil { return err }
@@ -176,16 +181,21 @@ func (c *Client) callRaw(ctx context.Context, method string, params []any, out a
 		return err
 	}
 	defer resp.Body.Close()
+
+	// aria2 can return a JSON-RPC error body with HTTP 400. Decode that body
+	// before falling back to the generic HTTP status so callers can distinguish
+	// a missing GID from authentication and transport failures.
+	var rpcResp rpcResponse
+	decodeErr := json.NewDecoder(resp.Body).Decode(&rpcResp)
+	if decodeErr == nil && rpcResp.Error != nil {
+		rpcResp.Error.HTTPStatus = resp.StatusCode
+		return rpcResp.Error
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return fmt.Errorf("aria2 rpc http status %s", resp.Status)
 	}
-
-	var rpcResp rpcResponse
-	if err := json.NewDecoder(resp.Body).Decode(&rpcResp); err != nil {
-		return err
-	}
-	if rpcResp.Error != nil {
-		return fmt.Errorf("aria2 rpc error %d: %s", rpcResp.Error.Code, rpcResp.Error.Message)
+	if decodeErr != nil {
+		return decodeErr
 	}
 	if out == nil {
 		return nil

@@ -5,6 +5,7 @@ import (
  "errors"
  "fmt"
  "log/slog"
+	"net/http"
  "strings"
  "time"
 
@@ -127,24 +128,34 @@ func (w *Canceller) cleanup(ctx context.Context, task *domain.Task) error {
 func (w *Canceller) stopAria2(ctx context.Context, instanceID, gid string) error {
  status, err := w.aria2.TellStatus(ctx, instanceID, gid)
  if err != nil {
-  if aria2NotFound(err) { return nil }
+  if aria2NotFound(err, gid) { return nil }
   return err
  }
  switch status.Status {
  case "complete", "error", "removed":
   return nil
  case "active", "waiting", "paused":
-  if err := w.aria2.Remove(ctx, instanceID, gid); err != nil && !aria2NotFound(err) { return err }
+  if err := w.aria2.Remove(ctx, instanceID, gid); err != nil && !aria2NotFound(err, gid) { return err }
   return nil
  default:
   return fmt.Errorf("aria2 GID %s 状态未知: %q", gid, status.Status)
  }
 }
 
-func aria2NotFound(err error) bool {
- msg := strings.ToLower(err.Error())
- if strings.Contains(msg, "http status") { return false }
- return strings.Contains(msg, "no such gid") || (strings.Contains(msg, "not found") && (strings.Contains(msg, "gid") || strings.Contains(msg, "download")))
+func aria2NotFound(err error, gid string) bool {
+	var rpcErr *aria2.RPCError
+	if !errors.As(err, &rpcErr) || rpcErr.Code != 1 {
+		return false
+	}
+	// Only trust an actual JSON-RPC "GID#... is not found" response.
+	// HTTP 400 or JSON-RPC code 1 by itself is not sufficient; auth and
+	// other RPC failures must continue through the normal retry path.
+	if rpcErr.HTTPStatus != 0 && rpcErr.HTTPStatus != http.StatusBadRequest &&
+		(rpcErr.HTTPStatus < http.StatusOK || rpcErr.HTTPStatus >= http.StatusMultipleChoices) {
+		return false
+	}
+	expected := "GID#" + gid + " is not found"
+	return strings.EqualFold(strings.TrimSpace(rpcErr.Message), expected)
 }
 
 func (w *Canceller) retry(ctx context.Context, task *domain.Task, cause error) error {
