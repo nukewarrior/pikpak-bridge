@@ -905,7 +905,7 @@ function renderHistoryTasks(tasks) {
           <div class="task-icon">${sourceIcon()}</div>
           <div style="min-width:0">
             <div class="task-name" title="${esc(taskTitle(task))}">${esc(taskTitle(task))}</div>
-            <div class="task-meta">PikPak: ${esc(account)} · 目标: ${esc(target)} · aria2: ${esc(task.aria2_instance_id || "—")}</div>
+            <div class="task-meta">PikPak: ${esc(account)} · 目标: ${esc(target)} · aria2: ${esc(aria2)}</div>
             ${error}
           </div>
         </div>
