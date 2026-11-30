@@ -704,7 +704,7 @@ test('aria2 popup download uses interactive directory instead of hidden ARIA2_DI
     assert.doesNotMatch(script, /gmc\.get\('ARIA2_DIR'\)/);
     assert.match(script,/const ariaButton = event\.target\.closest && event\.target\.closest\('\.bt-download-button'\)/);
     assert.match(script,/await chooseAria2Directory\(ariaClient\.rpc, info\)/);
-    assert.match(script,/const taskId = await submitToAria2\(getTorrentLink\(link\), dir\)/);
+    assert.match(script,/const taskId = await submitToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script,/const taskId = await submitToAria2\(downloadLink, dir\)/);
 });
 
@@ -1232,7 +1232,7 @@ test('torrent action CSS fixes 8px spacing, circle size and icon centering', () 
 test('torrent page and popup preserve aria2 and add separate Bridge entries', () => {
     assert.match(script, /this\.bridgeButton\.onclick = \(\) => sendTorrentToBridge\(this\.link, this\.bridgeButton, this\.fileInfo\)/);
     assert.match(script, /const bridgeButton = event\.target\.closest/);
-    assert.match(script, /submitToAria2\(getTorrentLink\(link\), dir\)/);
+    assert.match(script, /submitToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script, /class="aria2helper-one-click bt-bridge-button bt"/);
     assert.match(script, /@connect\s+\*/);
     assert.match(script, /event\.target\.closest\('.bt-copy-button'\)/);
@@ -1716,4 +1716,34 @@ test('script retries an existing failed Bridge task instead of creating another 
     assert.equal(result.status,'PIKPAK_COMPLETE');
     assert.equal(requests[0].url,'https://bridge.example.org/api/v1/tasks/failed-old/retry');
     assert.equal(requests.length,1);
+});
+
+
+test('aria2 magnet mode computes BTIH from the downloaded torrent metadata', async () => {
+    const sample = exampleTorrent();
+    const {ctx, requests, config} = createHarness(req => {
+        assert.equal(req.responseType, 'arraybuffer');
+        req.onload({status: 200, response: sample.arrayBuffer});
+    });
+    config.USE_MAGNET = true;
+    const source = 'https://ehtracker.org/get/123/' + hexHash + '.torrent';
+    const result = await evaluate(ctx, 'getTorrentLink(' + JSON.stringify(source) + ')');
+    assert.equal(result, 'magnet:?xt=urn:btih:' + sample.hash +
+        '&tr=' + encodeURIComponent(sample.announce));
+    assert.equal(requests.length, 1);
+    assert.equal(requests[0].url, source);
+});
+
+test('aria2 magnet mode fails closed instead of submitting the torrent URL on conversion errors', async () => {
+    const invalid = Uint8Array.from(Buffer.from('<html>login required</html>')).buffer;
+    const {ctx, requests, config} = createHarness(req => {
+        req.onload({status: 200, response: invalid});
+    });
+    config.USE_MAGNET = true;
+    const source = 'https://e-hentai.org/torrent/123/' + hexHash + '.torrent';
+    await assert.rejects(
+        evaluate(ctx, 'getTorrentLink(' + JSON.stringify(source) + ')'),
+        /种子|BT v1/
+    );
+    assert.equal(requests.length, 1);
 });
