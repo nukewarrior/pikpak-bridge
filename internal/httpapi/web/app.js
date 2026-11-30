@@ -828,14 +828,15 @@ async function loadTasks() {
           : (p.total > 0 ? `${fmtBytes(p.done)} / ${fmtBytes(p.total)}` : `${p.completedFiles}/${p.count} 文件`))
         : STATUS[task.status]?.[0] || "处理中";
       const target = task.target_name || task.target_id || "—";
-      const account = task.pikpak_account_id || "自动选择";
+      const account = task.pikpak_account_name || task.pikpak_account_id || "自动选择";
+      const aria2 = task.aria2_instance_name || task.aria2_instance_id || "—";
       return `
         <article class="active-task" data-task-id="${esc(task.id)}">
           <div class="task-main">
             <div class="task-icon">${sourceIcon()}</div>
             <div style="min-width:0">
               <div class="task-name" title="${esc(taskTitle(task))}">${esc(taskTitle(task))}</div>
-              <div class="task-meta">PikPak: ${esc(account)} · 目标: ${esc(target)} · aria2: ${esc(task.aria2_instance_id || "—")}</div>
+              <div class="task-meta">PikPak: ${esc(account)} · 目标: ${esc(target)} · aria2: ${esc(aria2)}</div>
             </div>
           </div>
           <div class="task-progress-wrap">
@@ -895,7 +896,8 @@ function renderHistoryTasks(tasks) {
 
   $("historyTaskList").innerHTML = filtered.map(task => {
     const target = task.target_name || task.target_id || "—";
-    const account = task.pikpak_account_id || "—";
+    const account = task.pikpak_account_name || task.pikpak_account_id || "—";
+    const aria2 = task.aria2_instance_name || task.aria2_instance_id || "—";
     const error = task.error ? `<div class="history-error">${esc(truncate(task.error, 90))}</div>` : "";
     return `
       <article class="history-task" data-task-id="${esc(task.id)}">
@@ -1013,9 +1015,9 @@ async function openTask(id) {
         <dt>任务名称</dt><dd>${esc(taskTitle(task))}</dd>
         <dt>来源</dt><dd>${esc(task.source)}</dd>
         <dt>Download Target</dt><dd>${esc(task.target_name || "—")} (${esc(task.target_id || "—")})</dd>
-        <dt>aria2 实例</dt><dd>${esc(task.aria2_instance_id || "—")}</dd>
+        <dt>aria2 实例</dt><dd>${esc(task.aria2_instance_name || task.aria2_instance_id || "—")}</dd>
         <dt>下载目录</dt><dd>${esc(task.download_dir || "—")}</dd>
-        <dt>PikPak 账号</dt><dd>${esc(task.pikpak_account_id || "—")}</dd>
+        <dt>PikPak 账号</dt><dd>${esc(task.pikpak_account_name || task.pikpak_account_id || "—")}</dd>
         <dt>PikPak Task ID</dt><dd>${esc(task.pikpak_task_id || "—")}</dd>
         <dt>PikPak Root ID</dt><dd>${esc(task.pikpak_root_file_id || "—")}</dd>
         <dt>PikPak 云端缓存</dt><dd>${esc(({RETAINED:"已保留",RECLAIMED:"已回收",DELETING:"正在回收",ERROR:"回收失败",UNKNOWN:"未确认"})[task.pikpak_cache_state] || "未确认")}</dd>
@@ -1075,7 +1077,7 @@ async function openTask(id) {
           <div class="download-row">
             <div>
               <div class="download-name">${esc(d.relative_path)}</div>
-              <div class="download-meta">GID ${esc(d.aria2_gid || "—")} · ${esc(d.aria2_instance_id || "—")}</div>
+              <div class="download-meta">GID ${esc(d.aria2_gid || "—")} · ${esc(task.aria2_instance_name || d.aria2_instance_id || "—")}</div>
               <div class="download-meta">普通重试 ${d.retry_count ?? 0}/10 · EOF 重试 ${d.eof_retry_count ?? 0}/10</div>
               ${d.last_error ? `<div class="download-error">${esc(d.last_error)}</div>` : ""}
             </div>
