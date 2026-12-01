@@ -1783,6 +1783,7 @@ test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and dir
     assert.equal(requests.length,1);
     const body=JSON.parse(requests[0].data);
     assert.equal(body.method,'aria2.addTorrent');
+    assert.equal(requests[0].timeout,30000,'large Base64 uploads get a longer RPC timeout');
     assert.equal(body.params[0],'token:rpc-secret');
     assert.equal(Buffer.from(body.params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
     assert.deepEqual(body.params[2],[]);
@@ -1866,4 +1867,50 @@ test('magnet submission still uses addUri without uploading torrent metadata', a
     const gid=await evaluate(ctx,"submitTorrentLinkToAria2('magnet:?xt=urn:btih:" + hexHash + "','/downloads')");
     assert.equal(gid,'gid-magnet');
     assert.deepEqual(calls,[{method:'addUri',uri:'magnet:?xt=urn:btih:'+hexHash,dir:'/downloads'}]);
+});
+
+
+test('torrent Base64 encoding handles payloads larger than a single conversion chunk', () => {
+    const {ctx}=createHarness(()=>{});
+    const bytes=Uint8Array.from({length:100000},(_,index)=>index%256);
+    ctx.largeTorrentBytes=Array.from(bytes);
+    const encoded=evaluate(ctx,'torrentBytesToBase64(largeTorrentBytes)');
+    assert.equal(Buffer.from(encoded,'base64').toString('hex'),Buffer.from(bytes).toString('hex'));
+});
+
+test('aria2 JSON-RPC errors returned with HTTP 200 are surfaced instead of becoming an empty GID', async () => {
+    const {ctx}=createHarness(req=>{
+        req.onload({status:200,responseText:'{"error":{"code":28,"message":"Unrecognized option"}}'});
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
+    await assert.rejects(
+        evaluate(ctx,"ariaClient.addTorrent([1,2,3],'/downloads')"),
+        /28 Unrecognized option/
+    );
+});
+
+test('direct torrent upload verifies metadata saving is disabled before submitting', async () => {
+    const sample=exampleTorrent();
+    const calls=[];
+    const {ctx}=createHarness(req=>{
+        if(req.responseType==='arraybuffer') {
+            req.onload({status:200,response:sample.arrayBuffer});
+            return;
+        }
+        const body=JSON.parse(req.data);
+        calls.push(body.method);
+        if(body.method==='aria2.getGlobalOption') {
+            req.onload({status:200,responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
+        } else if(body.method==='aria2.changeGlobalOption') {
+            req.onload({status:200,responseText:'{"result":"OK"}'});
+        } else {
+            throw new Error('addTorrent must not run when verification still reports true');
+        }
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
+    await assert.rejects(
+        evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')"),
+        /未确认关闭种子元数据保存/
+    );
+    assert.deepEqual(calls,['aria2.getGlobalOption','aria2.changeGlobalOption','aria2.getGlobalOption']);
 });
