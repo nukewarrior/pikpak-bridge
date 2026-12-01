@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EhPikPakAria2下载助手
 // @namespace    https://github.com/nukewarrior/pikpak-bridge/userscripts
-// @version      1.3.25
+// @version      1.3.26
 // @description  保留 EhAria2 功能，新增将 E-Hentai/ExHentai 磁链推送至 pikpak-bridge
 // @author       xioxin, SchneeHertz; pikpak-bridge contributors
 // @homepage     https://github.com/nukewarrior/pikpak-bridge
@@ -738,7 +738,7 @@ class AriaClientLite {
     _addTorrentParameter(torrent, dir = '') {
         const opt = {
             // Persist the uploaded .torrent on the aria2 server (NAS), never in the browser.
-            'rpc-save-upload-metadata': 'true'
+            'rpc-save-upload-metadata': 'false'
         };
         if(dir) opt.dir = dir;
         return this._jsonRpcPack('aria2.addTorrent', [torrent, [], opt]);
