@@ -591,6 +591,35 @@ test('aria2 compact directory row opens clock history, fills selected path and s
     assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:rpc1'),['/downloads/last','/downloads/old'], 'choosing without accepted download should not modify history');
 });
 
+test('aria2 directory history popup escapes dialog clipping and flips upward near the viewport bottom', async () => {
+    const {ctx}=createHarness(()=>{},new Map([['ARIA2_DIR_HISTORY:rpc-popup',['/dir/one','/dir/two','/dir/three']]]));
+    const doc=fakeDocument();ctx.document=doc;
+    const chooser=evaluate(ctx,"chooseAria2Directory('rpc-popup')");
+    await waitForDialog(doc);
+    const dialog=doc.body.children[0].children[0];
+    const field=dialog.children[2];
+    const clock=field.children[1];
+    const menu=field.children[2];
+
+    // Simulate the input row being close to the bottom of the viewport.
+    field.getBoundingClientRect=()=>({left:100,right:660,width:560,top:650,bottom:694});
+    menu.scrollHeight=180;
+    clock.onclick();
+
+    assert.equal(menu.hidden,false);
+    assert.equal(menu.style.position,'fixed','popup must escape the scrollable dialog clipping region');
+    assert.equal(menu.style.zIndex,'2147483647');
+    assert.equal(menu.style.left,'100px');
+    assert.equal(menu.style.width,'560px');
+    assert.equal(menu.style.top,'auto','popup opens upward when there is not enough room below');
+    assert.equal(menu.style.bottom,'123px');
+    assert.equal(menu.style.maxHeight,'180px');
+
+    dialog.children[4].children[0].onclick();
+    assert.equal(await chooser,null);
+    assert.equal(doc.listeners.size,0,'scroll and pointer listeners are removed when the dialog closes');
+});
+
 test('aria2 history popup toggles, Escape closes menu first and outside click dismisses popup', async () => {
     const {ctx}=createHarness(()=>{},new Map([['ARIA2_DIR_HISTORY:rpc2',['/d1','/d2']]]));
     const doc=fakeDocument();ctx.document=doc;
