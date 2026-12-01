@@ -1800,7 +1800,7 @@ test('aria2 magnet mode fails closed instead of submitting the torrent URL on co
 });
 
 
-test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and directory options', async () => {
+test('aria2 addTorrent sends exact Base64 bytes and disables server-side metadata saving per task', async () => {
     const sample=exampleTorrent();
     const {ctx,requests}=createHarness(req=>{
         const body=JSON.parse(req.data);
@@ -1818,11 +1818,11 @@ test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and dir
     assert.deepEqual(body.params[2],[]);
     assert.deepEqual(body.params[3],{
         dir:'/downloads/test',
-        'rpc-save-upload-metadata':'true'
+        'rpc-save-upload-metadata':'false'
     },'torrent metadata is saved on the aria2 server for this task only');
 });
 
-test('direct torrent submission keeps torrent bytes in browser memory and saves metadata on aria2 per task', async () => {
+test('direct torrent submission keeps bytes in browser memory and disables metadata persistence on aria2 per task', async () => {
     const sample=exampleTorrent();
     const requests=[];
     const {ctx,storage}=createHarness(req=>{
@@ -1851,7 +1851,7 @@ test('direct torrent submission keeps torrent bytes in browser memory and saves 
     assert.deepEqual(rpc[0].params[2],[]);
     assert.deepEqual(rpc[0].params[3],{
         dir:'/downloads',
-        'rpc-save-upload-metadata':'true'
+        'rpc-save-upload-metadata':'false'
     });
     assert.deepEqual(Array.from(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc')),['/downloads']);
     assert.equal(requests.filter(x=>x.method==='GET').length,1,'aria2 must not fetch the E-Hentai URL');
