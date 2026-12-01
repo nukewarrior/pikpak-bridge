@@ -1568,7 +1568,7 @@ function chooseAria2Directory(rpc, fileInfo = null) {
             // Prefer the normal downward direction when it fits; otherwise open upward.
             const openAbove = spaceBelow < contentHeight && spaceAbove > spaceBelow;
             const availableSpace = openAbove ? spaceAbove : spaceBelow;
-            const menuHeight = Math.max(0, Math.min(desiredMaxHeight, availableSpace));
+            const menuHeight = Math.max(0, Math.min(contentHeight, availableSpace));
             const fieldWidth = Number(rect.width) || (rect.right - rect.left);
             const width = Math.max(0, Math.min(fieldWidth, viewportWidth - margin * 2));
             const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
