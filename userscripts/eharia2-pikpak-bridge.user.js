@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EhPikPakAria2下载助手
 // @namespace    https://github.com/nukewarrior/pikpak-bridge/userscripts
-// @version      1.3.24
+// @version      1.3.25
 // @description  保留 EhAria2 功能，新增将 E-Hentai/ExHentai 磁链推送至 pikpak-bridge
 // @author       xioxin, SchneeHertz; pikpak-bridge contributors
 // @homepage     https://github.com/nukewarrior/pikpak-bridge
@@ -673,16 +673,6 @@ class AriaClientLite {
         return this.singleResponseGuard(response);
     }
 
-    async getGlobalOption() {
-        const response = await this.post(this.rpc, this._getGlobalOptionParameter());
-        return this.singleResponseGuard(response);
-    }
-
-    async changeGlobalOption(options) {
-        const response = await this.post(this.rpc, this._changeGlobalOptionParameter(options));
-        return this.singleResponseGuard(response);
-    }
-
     async tellStatus(id) {
         const response = await this.post(this.rpc, this._tellStatusParameter(id));
         return this.singleResponseGuard(response);
@@ -746,17 +736,12 @@ class AriaClientLite {
     }
 
     _addTorrentParameter(torrent, dir = '') {
-        const opt = {};
+        const opt = {
+            // Persist the uploaded .torrent on the aria2 server (NAS), never in the browser.
+            'rpc-save-upload-metadata': 'true'
+        };
         if(dir) opt.dir = dir;
         return this._jsonRpcPack('aria2.addTorrent', [torrent, [], opt]);
-    }
-
-    _getGlobalOptionParameter() {
-        return this._jsonRpcPack('aria2.getGlobalOption', []);
-    }
-
-    _changeGlobalOptionParameter(options) {
-        return this._jsonRpcPack('aria2.changeGlobalOption', [options]);
     }
 
     _tellStatusParameter(id) {
@@ -1352,23 +1337,10 @@ async function submitToAria2(uri, directory) {
     return id;
 }
 
-async function ensureAria2DoesNotSaveTorrentMetadata() {
-    const options = await ariaClient.getGlobalOption();
-    if(String(options?.['rpc-save-upload-metadata']).toLowerCase() !== 'false') {
-        const changed = await ariaClient.changeGlobalOption({
-            'rpc-save-upload-metadata': 'false'
-        });
-        if(changed !== 'OK') throw new Error('无法关闭 aria2 种子元数据保存，请检查 RPC 权限');
-        const verified = await ariaClient.getGlobalOption();
-        if(String(verified?.['rpc-save-upload-metadata']).toLowerCase() !== 'false') {
-            throw new Error('aria2 未确认关闭种子元数据保存，已取消上传以避免在下载目录留下 .torrent 文件');
-        }
-    }
-}
-
 async function submitTorrentToAria2(torrentUrl, directory) {
+    // Fetch as an in-memory ArrayBuffer in the browser, then upload bytes via aria2.addTorrent.
+    // The per-download RPC option saves the metadata on the aria2 server, not on this device.
     const torrentBytes = await fetchTorrentBytes(torrentUrl);
-    await ensureAria2DoesNotSaveTorrentMetadata();
     const id = await ariaClient.addTorrent(torrentBytes, directory);
     if(!id) throw new Error('aria2 未返回任务 ID，未保存此次目录');
     rememberAria2Directory(ariaClient.rpc, directory);
