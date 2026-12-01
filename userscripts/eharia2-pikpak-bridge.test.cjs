@@ -698,15 +698,10 @@ test('torrent page aria2 button uploads in-memory torrent bytes and preserves ca
     config.ARIA2_RPC='https://aria2.example.test/jsonrpc';
     const doc=fakeDocument();ctx.document=doc;
     const calls=[];
-    let metadataSaving='true';
     ctx.aria2Mock={
         rpc:'rpc1',
-        getGlobalOption(){return Promise.resolve({'rpc-save-upload-metadata':metadataSaving});},
-        changeGlobalOption(options){
-            calls.push({type:'changeGlobalOption',options});
-            metadataSaving=options['rpc-save-upload-metadata'];
-            return Promise.resolve('OK');
-        },
+        getGlobalOption(){throw new Error('must not read or change aria2 global options');},
+        changeGlobalOption(){throw new Error('must not change aria2 global options');},
         addTorrent(bytes,dir){
             calls.push({type:'addTorrent',bytes:Array.from(new Uint8Array(bytes)),dir});
             return Promise.resolve('gid-123');
@@ -726,19 +721,17 @@ test('torrent page aria2 button uploads in-memory torrent bytes and preserves ca
     dialog.children[2].children[0].value='/downloads/torrent';
     dialog.children[4].children[1].onclick();
     await pending;
-    assert.equal(calls.length,2);
-    assert.equal(calls[0].type,'changeGlobalOption');
-    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].options)),{'rpc-save-upload-metadata':'false'});
-    assert.equal(calls[1].type,'addTorrent');
-    assert.deepEqual(calls[1].bytes,Array.from(new Uint8Array(sample.arrayBuffer)));
-    assert.equal(calls[1].dir,'/downloads/torrent');
+    assert.equal(calls.length,1,'only the per-task addTorrent RPC is sent');
+    assert.equal(calls[0].type,'addTorrent');
+    assert.deepEqual(calls[0].bytes,Array.from(new Uint8Array(sample.arrayBuffer)));
+    assert.equal(calls[0].dir,'/downloads/torrent');
     assert.equal(obj.message,'成功');
     assert.equal(storage.get('ARIA2_DIR_HISTORY:rpc1')[0],'/downloads/torrent');
     const canceled=evaluate(ctx,'SendTaskButton.prototype.buttonClick.call(testObj)');
     await waitForDialog(doc);
     doc.body.children[0].children[0].children[4].children[0].onclick();
     await canceled;
-    assert.equal(calls.length,2,'no aria2 task should be created when selection is cancelled');
+    assert.equal(calls.length,1,'no aria2 task should be created when selection is cancelled');
 });
 
 test('archive one-click prompts before requesting archive URL and cancellation costs no request', async () => {
@@ -1823,10 +1816,13 @@ test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and dir
     assert.equal(body.params[0],'token:rpc-secret');
     assert.equal(Buffer.from(body.params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
     assert.deepEqual(body.params[2],[]);
-    assert.deepEqual(body.params[3],{dir:'/downloads/test'});
+    assert.deepEqual(body.params[3],{
+        dir:'/downloads/test',
+        'rpc-save-upload-metadata':'true'
+    },'torrent metadata is saved on the aria2 server for this task only');
 });
 
-test('direct torrent submission downloads only in the browser and disables aria2 metadata persistence before addTorrent', async () => {
+test('direct torrent submission keeps torrent bytes in browser memory and saves metadata on aria2 per task', async () => {
     const sample=exampleTorrent();
     const requests=[];
     const {ctx,storage}=createHarness(req=>{
@@ -1836,16 +1832,10 @@ test('direct torrent submission downloads only in the browser and disables aria2
             return;
         }
         const body=JSON.parse(req.data);
-        if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:JSON.stringify({result:{
-                'rpc-save-upload-metadata':requests.filter(x=>x.method==='POST').some(x=>JSON.parse(x.data).method==='aria2.changeGlobalOption') ? 'false' : 'true'
-            }})});
-        } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:'{"result":"OK"}'});
-        } else if(body.method==='aria2.addTorrent') {
+        if(body.method==='aria2.addTorrent') {
             req.onload({status:200,responseType:'json',responseText:'{"result":"gid-direct-torrent"}'});
         } else {
-            throw new Error('unexpected aria2 method: ' + body.method);
+            throw new Error('direct upload must not change aria2 global settings: ' + body.method);
         }
     });
     evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'secret'})");
@@ -1855,40 +1845,16 @@ test('direct torrent submission downloads only in the browser and disables aria2
     assert.equal(requests[0].responseType,'arraybuffer');
     assert.equal(requests[0].url,'https://e-hentai.org/torrent/123/test.torrent');
     const rpc=requests.filter(x=>x.method==='POST').map(x=>JSON.parse(x.data));
-    assert.deepEqual(rpc.map(x=>x.method),[
-        'aria2.getGlobalOption','aria2.changeGlobalOption','aria2.getGlobalOption','aria2.addTorrent'
-    ]);
-    assert.deepEqual(rpc[1].params,[ 'token:secret', {'rpc-save-upload-metadata':'false'} ]);
-    assert.equal(rpc[3].params[0],'token:secret');
-    assert.equal(Buffer.from(rpc[3].params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
-    assert.deepEqual(rpc[3].params[2],[]);
-    assert.deepEqual(rpc[3].params[3],{dir:'/downloads'});
+    assert.deepEqual(rpc.map(x=>x.method),['aria2.addTorrent']);
+    assert.equal(rpc[0].params[0],'token:secret');
+    assert.equal(Buffer.from(rpc[0].params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
+    assert.deepEqual(rpc[0].params[2],[]);
+    assert.deepEqual(rpc[0].params[3],{
+        dir:'/downloads',
+        'rpc-save-upload-metadata':'true'
+    });
     assert.deepEqual(Array.from(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc')),['/downloads']);
     assert.equal(requests.filter(x=>x.method==='GET').length,1,'aria2 must not fetch the E-Hentai URL');
-});
-
-test('direct torrent submission fails closed when aria2 cannot disable uploaded metadata saving', async () => {
-    const sample=exampleTorrent();
-    const {ctx,storage}=createHarness(req=>{
-        if(req.responseType==='arraybuffer') {
-            req.onload({status:200,response:sample.arrayBuffer});
-            return;
-        }
-        const body=JSON.parse(req.data);
-        if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
-        } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:'{"result":"ERROR"}'});
-        } else {
-            throw new Error('addTorrent must not run while metadata saving is enabled');
-        }
-    });
-    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
-    await assert.rejects(
-        evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')"),
-        /无法关闭 aria2 种子元数据保存/
-    );
-    assert.equal(storage.has('ARIA2_DIR_HISTORY:rpc1'),false);
 });
 
 test('magnet submission still uses addUri without uploading torrent metadata', async () => {
@@ -1925,28 +1891,3 @@ test('aria2 JSON-RPC errors returned with HTTP 200 are surfaced instead of becom
     );
 });
 
-test('direct torrent upload verifies metadata saving is disabled before submitting', async () => {
-    const sample=exampleTorrent();
-    const calls=[];
-    const {ctx}=createHarness(req=>{
-        if(req.responseType==='arraybuffer') {
-            req.onload({status:200,response:sample.arrayBuffer});
-            return;
-        }
-        const body=JSON.parse(req.data);
-        calls.push(body.method);
-        if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
-        } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseType:'json',responseText:'{"result":"OK"}'});
-        } else {
-            throw new Error('addTorrent must not run when verification still reports true');
-        }
-    });
-    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
-    await assert.rejects(
-        evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')"),
-        /未确认关闭种子元数据保存/
-    );
-    assert.deepEqual(calls,['aria2.getGlobalOption','aria2.changeGlobalOption','aria2.getGlobalOption']);
-});
