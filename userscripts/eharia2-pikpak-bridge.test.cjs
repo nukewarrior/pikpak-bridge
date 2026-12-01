@@ -1775,7 +1775,7 @@ test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and dir
     const sample=exampleTorrent();
     const {ctx,requests}=createHarness(req=>{
         const body=JSON.parse(req.data);
-        req.onload({status:200,responseText:JSON.stringify({result:'gid-uploaded'})});
+        req.onload({status:200,responseType:'json',responseText:JSON.stringify({result:'gid-uploaded'})});
     });
     evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'rpc-secret'})");
     const result=await evaluate(ctx,'ariaClient.addTorrent(' + JSON.stringify(Array.from(new Uint8Array(sample.arrayBuffer))) + ', \'/downloads/test\')');
@@ -1801,13 +1801,13 @@ test('direct torrent submission downloads only in the browser and disables aria2
         }
         const body=JSON.parse(req.data);
         if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseText:JSON.stringify({result:{
+            req.onload({status:200,responseType:'json',responseText:JSON.stringify({result:{
                 'rpc-save-upload-metadata':requests.filter(x=>x.method==='POST').some(x=>JSON.parse(x.data).method==='aria2.changeGlobalOption') ? 'false' : 'true'
             }})});
         } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseText:'{"result":"OK"}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":"OK"}'});
         } else if(body.method==='aria2.addTorrent') {
-            req.onload({status:200,responseText:'{"result":"gid-direct-torrent"}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":"gid-direct-torrent"}'});
         } else {
             throw new Error('unexpected aria2 method: ' + body.method);
         }
@@ -1840,9 +1840,9 @@ test('direct torrent submission fails closed when aria2 cannot disable uploaded 
         }
         const body=JSON.parse(req.data);
         if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
         } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseText:'{"result":"ERROR"}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":"ERROR"}'});
         } else {
             throw new Error('addTorrent must not run while metadata saving is enabled');
         }
@@ -1880,7 +1880,7 @@ test('torrent Base64 encoding handles payloads larger than a single conversion c
 
 test('aria2 JSON-RPC errors returned with HTTP 200 are surfaced instead of becoming an empty GID', async () => {
     const {ctx}=createHarness(req=>{
-        req.onload({status:200,responseText:'{"error":{"code":28,"message":"Unrecognized option"}}'});
+        req.onload({status:200,responseType:'json',responseText:'{"error":{"code":28,"message":"Unrecognized option"}}'});
     });
     evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
     await assert.rejects(
@@ -1900,9 +1900,9 @@ test('direct torrent upload verifies metadata saving is disabled before submitti
         const body=JSON.parse(req.data);
         calls.push(body.method);
         if(body.method==='aria2.getGlobalOption') {
-            req.onload({status:200,responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
         } else if(body.method==='aria2.changeGlobalOption') {
-            req.onload({status:200,responseText:'{"result":"OK"}'});
+            req.onload({status:200,responseType:'json',responseText:'{"result":"OK"}'});
         } else {
             throw new Error('addTorrent must not run when verification still reports true');
         }
