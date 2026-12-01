@@ -1595,9 +1595,9 @@ function chooseAria2Directory(rpc, fileInfo = null) {
                 historyList.style.maxHeight = '';
             }
         };
-        const onHistoryScroll = () => {
-            // A fixed popup would otherwise detach from its input while the dialog scrolls.
-            if(!historyList.hidden) setHistoryOpen(false);
+        const onHistoryScroll = event => {
+            // Keep the popup open when its own long list scrolls; close if its anchor scrolls away.
+            if(!historyList.hidden && !historyList.contains(event.target)) setHistoryOpen(false);
         };
         const onHistoryResize = () => {
             if(!historyList.hidden) positionHistoryList();
