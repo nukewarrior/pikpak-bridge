@@ -90,7 +90,7 @@ const gmc = new GM_config({
         },
         'USE_MAGNET': {
             'label': '使用磁力链替代种子链接',
-            'title': '开启：推送磁力链；关闭：浏览器获取种子文件并直接上传给 Aria2（不保存种子文件）',
+            'title': '开启：推送磁力链；关闭：浏览器获取种子文件并直接上传给 Aria2（不保存种子文件，会关闭当前 aria2 进程的元数据保存选项）',
             'type': 'checkbox',
             'default': false
         },
@@ -724,7 +724,7 @@ class AriaClientLite {
             throw `不支持的数据格式: ${response.status}`;
         }
         const json = JSON.parse(response.responseText);
-        if(response.status !== 200 && json && json.error) throw `${json.error.code} ${json.error.message}`;
+        if(json && json.error) throw `${json.error.code} ${json.error.message}`;
         if(response.status !== 200) throw `错误: ${response.status}`;
         return json.result;
     }
