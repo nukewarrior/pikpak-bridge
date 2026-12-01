@@ -30,6 +30,7 @@ function createHarness(respond, storage = new Map()) {
         URL,
         TextDecoder,
         crypto: webcrypto,
+        btoa: binary => Buffer.from(binary, 'binary').toString('base64'),
         window: {location: {
             host: 'e-hentai.org', href: 'https://e-hentai.org/g/123/abc/',
             pathname: '/g/123/abc/'
@@ -653,12 +654,29 @@ test('failed aria2 RPC preserves directory history and does not report success',
     assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:rpc1'),['/downloads/last']);
 });
 
-test('torrent page aria2 button prompts for directory and preserves cancellation and success behavior', async () => {
-    const {ctx,storage,config}=createHarness(()=>{});
+test('torrent page aria2 button uploads in-memory torrent bytes and preserves cancellation behavior', async () => {
+    const sample=exampleTorrent();
+    const {ctx,storage,config}=createHarness(req=>{
+        if(req.responseType==='arraybuffer') req.onload({status:200,response:sample.arrayBuffer});
+    });
     config.ARIA2_RPC='https://aria2.example.test/jsonrpc';
     const doc=fakeDocument();ctx.document=doc;
     const calls=[];
-    ctx.aria2Mock={rpc:'rpc1',addUri(uri,dir){calls.push({uri,dir});return Promise.resolve('gid-123');}};
+    let metadataSaving='true';
+    ctx.aria2Mock={
+        rpc:'rpc1',
+        getGlobalOption(){return Promise.resolve({'rpc-save-upload-metadata':metadataSaving});},
+        changeGlobalOption(options){
+            calls.push({type:'changeGlobalOption',options});
+            metadataSaving=options['rpc-save-upload-metadata'];
+            return Promise.resolve('OK');
+        },
+        addTorrent(bytes,dir){
+            calls.push({type:'addTorrent',bytes:Array.from(new Uint8Array(bytes)),dir});
+            return Promise.resolve('gid-123');
+        },
+        addUri(){throw new Error('torrent URL must not be submitted with addUri');}
+    };
     evaluate(ctx,'ariaClient = aria2Mock');
     const obj={
         gid:789,link:'https://e-hentai.org/torrent/789/abc.torrent',
@@ -672,15 +690,19 @@ test('torrent page aria2 button prompts for directory and preserves cancellation
     dialog.children[2].children[0].value='/downloads/torrent';
     dialog.children[4].children[1].onclick();
     await pending;
-    assert.equal(calls.length,1);
-    assert.equal(calls[0].dir,'/downloads/torrent');
+    assert.equal(calls.length,2);
+    assert.equal(calls[0].type,'changeGlobalOption');
+    assert.deepEqual(calls[0].options,{'rpc-save-upload-metadata':'false'});
+    assert.equal(calls[1].type,'addTorrent');
+    assert.deepEqual(calls[1].bytes,Array.from(new Uint8Array(sample.arrayBuffer)));
+    assert.equal(calls[1].dir,'/downloads/torrent');
     assert.equal(obj.message,'成功');
     assert.equal(storage.get('ARIA2_DIR_HISTORY:rpc1')[0],'/downloads/torrent');
     const canceled=evaluate(ctx,'SendTaskButton.prototype.buttonClick.call(testObj)');
     await waitForDialog(doc);
     doc.body.children[0].children[0].children[4].children[0].onclick();
     await canceled;
-    assert.equal(calls.length,1,'no aria2 task should be created when selection is cancelled');
+    assert.equal(calls.length,2,'no aria2 task should be created when selection is cancelled');
 });
 
 test('archive one-click prompts before requesting archive URL and cancellation costs no request', async () => {
@@ -704,7 +726,7 @@ test('aria2 popup download uses interactive directory instead of hidden ARIA2_DI
     assert.doesNotMatch(script, /gmc\.get\('ARIA2_DIR'\)/);
     assert.match(script,/const ariaButton = event\.target\.closest && event\.target\.closest\('\.bt-download-button'\)/);
     assert.match(script,/await chooseAria2Directory\(ariaClient\.rpc, info\)/);
-    assert.match(script,/const taskId = await submitToAria2\(await getTorrentLink\(link\), dir\)/);
+    assert.match(script,/const taskId = await submitTorrentLinkToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script,/const taskId = await submitToAria2\(downloadLink, dir\)/);
 });
 
@@ -1232,7 +1254,7 @@ test('torrent action CSS fixes 8px spacing, circle size and icon centering', () 
 test('torrent page and popup preserve aria2 and add separate Bridge entries', () => {
     assert.match(script, /this\.bridgeButton\.onclick = \(\) => sendTorrentToBridge\(this\.link, this\.bridgeButton, this\.fileInfo\)/);
     assert.match(script, /const bridgeButton = event\.target\.closest/);
-    assert.match(script, /submitToAria2\(await getTorrentLink\(link\), dir\)/);
+    assert.match(script, /submitTorrentLinkToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script, /class="aria2helper-one-click bt-bridge-button bt"/);
     assert.match(script, /@connect\s+\*/);
     assert.match(script, /event\.target\.closest\('.bt-copy-button'\)/);
@@ -1746,4 +1768,102 @@ test('aria2 magnet mode fails closed instead of submitting the torrent URL on co
         /种子|BT v1/
     );
     assert.equal(requests.length, 1);
+});
+
+
+test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and directory options', async () => {
+    const sample=exampleTorrent();
+    const {ctx,requests}=createHarness(req=>{
+        const body=JSON.parse(req.data);
+        req.onload({status:200,responseText:JSON.stringify({result:'gid-uploaded'})});
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'rpc-secret'})");
+    const result=await evaluate(ctx,'ariaClient.addTorrent(' + JSON.stringify(Array.from(new Uint8Array(sample.arrayBuffer))) + ', \'/downloads/test\')');
+    assert.equal(result,'gid-uploaded');
+    assert.equal(requests.length,1);
+    const body=JSON.parse(requests[0].data);
+    assert.equal(body.method,'aria2.addTorrent');
+    assert.equal(body.params[0],'token:rpc-secret');
+    assert.equal(Buffer.from(body.params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
+    assert.deepEqual(body.params[2],[]);
+    assert.deepEqual(body.params[3],{dir:'/downloads/test'});
+});
+
+test('direct torrent submission downloads only in the browser and disables aria2 metadata persistence before addTorrent', async () => {
+    const sample=exampleTorrent();
+    const requests=[];
+    const {ctx,storage}=createHarness(req=>{
+        requests.push(req);
+        if(req.responseType==='arraybuffer') {
+            req.onload({status:200,response:sample.arrayBuffer});
+            return;
+        }
+        const body=JSON.parse(req.data);
+        if(body.method==='aria2.getGlobalOption') {
+            req.onload({status:200,responseText:JSON.stringify({result:{
+                'rpc-save-upload-metadata':requests.filter(x=>x.method==='POST').some(x=>JSON.parse(x.data).method==='aria2.changeGlobalOption') ? 'false' : 'true'
+            }})});
+        } else if(body.method==='aria2.changeGlobalOption') {
+            req.onload({status:200,responseText:'{"result":"OK"}'});
+        } else if(body.method==='aria2.addTorrent') {
+            req.onload({status:200,responseText:'{"result":"gid-direct-torrent"}'});
+        } else {
+            throw new Error('unexpected aria2 method: ' + body.method);
+        }
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'secret'})");
+    const gid=await evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')");
+    assert.equal(gid,'gid-direct-torrent');
+    assert.equal(requests[0].method,'GET');
+    assert.equal(requests[0].responseType,'arraybuffer');
+    assert.equal(requests[0].url,'https://e-hentai.org/torrent/123/test.torrent');
+    const rpc=requests.filter(x=>x.method==='POST').map(x=>JSON.parse(x.data));
+    assert.deepEqual(rpc.map(x=>x.method),[
+        'aria2.getGlobalOption','aria2.changeGlobalOption','aria2.getGlobalOption','aria2.addTorrent'
+    ]);
+    assert.deepEqual(rpc[1].params,[ 'token:secret', {'rpc-save-upload-metadata':'false'} ]);
+    assert.equal(rpc[3].params[0],'token:secret');
+    assert.equal(Buffer.from(rpc[3].params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
+    assert.deepEqual(rpc[3].params[2],[]);
+    assert.deepEqual(rpc[3].params[3],{dir:'/downloads'});
+    assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc'),['/downloads']);
+    assert.equal(requests.filter(x=>x.method==='GET').length,1,'aria2 must not fetch the E-Hentai URL');
+});
+
+test('direct torrent submission fails closed when aria2 cannot disable uploaded metadata saving', async () => {
+    const sample=exampleTorrent();
+    const {ctx,storage}=createHarness(req=>{
+        if(req.responseType==='arraybuffer') {
+            req.onload({status:200,response:sample.arrayBuffer});
+            return;
+        }
+        const body=JSON.parse(req.data);
+        if(body.method==='aria2.getGlobalOption') {
+            req.onload({status:200,responseText:'{"result":{"rpc-save-upload-metadata":"true"}}'});
+        } else if(body.method==='aria2.changeGlobalOption') {
+            req.onload({status:200,responseText:'{"result":"ERROR"}'});
+        } else {
+            throw new Error('addTorrent must not run while metadata saving is enabled');
+        }
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
+    await assert.rejects(
+        evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')"),
+        /无法关闭 aria2 种子元数据保存/
+    );
+    assert.equal(storage.has('ARIA2_DIR_HISTORY:rpc1'),false);
+});
+
+test('magnet submission still uses addUri without uploading torrent metadata', async () => {
+    const calls=[];
+    const {ctx}=createHarness(()=>{});
+    ctx.aria2Mock={
+        rpc:'rpc1',
+        addUri(uri,dir){calls.push({method:'addUri',uri,dir});return Promise.resolve('gid-magnet');},
+        addTorrent(){throw new Error('magnet must not call addTorrent');}
+    };
+    evaluate(ctx,'ariaClient = aria2Mock');
+    const gid=await evaluate(ctx,"submitTorrentLinkToAria2('magnet:?xt=urn:btih:" + hexHash + "','/downloads')");
+    assert.equal(gid,'gid-magnet');
+    assert.deepEqual(calls,[{method:'addUri',uri:'magnet:?xt=urn:btih:'+hexHash,dir:'/downloads'}]);
 });
