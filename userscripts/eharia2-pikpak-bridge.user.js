@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EhPikPakAria2下载助手
 // @namespace    https://github.com/nukewarrior/pikpak-bridge/userscripts
-// @version      1.3.22
+// @version      1.3.23
 // @description  保留 EhAria2 功能，新增将 E-Hentai/ExHentai 磁链推送至 pikpak-bridge
 // @author       xioxin, SchneeHertz; pikpak-bridge contributors
 // @homepage     https://github.com/nukewarrior/pikpak-bridge
@@ -90,7 +90,7 @@ const gmc = new GM_config({
         },
         'USE_MAGNET': {
             'label': '使用磁力链替代种子链接',
-            'title': '先将种子转换为磁力链，再发送给Aria2',
+            'title': '开启：推送磁力链；关闭：浏览器获取种子文件并直接上传给 Aria2（不保存种子文件）',
             'type': 'checkbox',
             'default': false
         },
@@ -667,6 +667,22 @@ class AriaClientLite {
         return this.singleResponseGuard(response);
     }
 
+    async addTorrent(torrentBytes, dir = '') {
+        const torrent = torrentBytesToBase64(torrentBytes);
+        const response = await this.post(this.rpc, this._addTorrentParameter(torrent, dir));
+        return this.singleResponseGuard(response);
+    }
+
+    async getGlobalOption() {
+        const response = await this.post(this.rpc, this._getGlobalOptionParameter());
+        return this.singleResponseGuard(response);
+    }
+
+    async changeGlobalOption(options) {
+        const response = await this.post(this.rpc, this._changeGlobalOptionParameter(options));
+        return this.singleResponseGuard(response);
+    }
+
     async tellStatus(id) {
         const response = await this.post(this.rpc, this._tellStatusParameter(id));
         return this.singleResponseGuard(response);
@@ -726,6 +742,20 @@ class AriaClientLite {
         const opt = {"follow-torrent": 'true'};
         if(dir) opt['dir'] = dir;
         return this._jsonRpcPack('aria2.addUri', [ [url], opt ]);
+    }
+
+    _addTorrentParameter(torrent, dir = '') {
+        const opt = {};
+        if(dir) opt.dir = dir;
+        return this._jsonRpcPack('aria2.addTorrent', [torrent, [], opt]);
+    }
+
+    _getGlobalOptionParameter() {
+        return this._jsonRpcPack('aria2.getGlobalOption', []);
+    }
+
+    _changeGlobalOptionParameter(options) {
+        return this._jsonRpcPack('aria2.changeGlobalOption', [options]);
     }
 
     _tellStatusParameter(id) {
@@ -1206,6 +1236,19 @@ function torrentInfoFromBytes(arrayBuffer) {
     return {infoBytes: bytes.subarray(infoRange.start, infoRange.end), announce};
 }
 
+function torrentBytesToBase64(torrentBytes) {
+    const bytes = torrentBytes instanceof Uint8Array ? torrentBytes : new Uint8Array(torrentBytes);
+    if(!bytes.byteLength) throw new Error('种子文件为空');
+
+    // Avoid spreading a large Uint8Array into a single function call.
+    let binary = '';
+    const chunkSize = 0x8000;
+    for(let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+}
+
 function fetchTorrentBytes(link) {
     let parsed;
     try {
@@ -1307,6 +1350,36 @@ async function submitToAria2(uri, directory) {
     if(!id) throw new Error('aria2 未返回任务 ID，未保存此次目录');
     rememberAria2Directory(ariaClient.rpc, directory);
     return id;
+}
+
+async function ensureAria2DoesNotSaveTorrentMetadata() {
+    const options = await ariaClient.getGlobalOption();
+    if(String(options?.['rpc-save-upload-metadata']).toLowerCase() !== 'false') {
+        const changed = await ariaClient.changeGlobalOption({
+            'rpc-save-upload-metadata': 'false'
+        });
+        if(changed !== 'OK') throw new Error('无法关闭 aria2 种子元数据保存，请检查 RPC 权限');
+        const verified = await ariaClient.getGlobalOption();
+        if(String(verified?.['rpc-save-upload-metadata']).toLowerCase() !== 'false') {
+            throw new Error('aria2 未确认关闭种子元数据保存，已取消上传以避免在下载目录留下 .torrent 文件');
+        }
+    }
+}
+
+async function submitTorrentToAria2(torrentUrl, directory) {
+    const torrentBytes = await fetchTorrentBytes(torrentUrl);
+    await ensureAria2DoesNotSaveTorrentMetadata();
+    const id = await ariaClient.addTorrent(torrentBytes, directory);
+    if(!id) throw new Error('aria2 未返回任务 ID，未保存此次目录');
+    rememberAria2Directory(ariaClient.rpc, directory);
+    return id;
+}
+
+async function submitTorrentLinkToAria2(link, directory) {
+    if(/^magnet:\?/i.test(String(link || ''))) {
+        return submitToAria2(link, directory);
+    }
+    return submitTorrentToAria2(link, directory);
 }
 
 // Display only metadata that is actually available before a task is created.
@@ -1828,7 +1901,7 @@ class SendTaskButton {
             const dir = await chooseAria2Directory(ariaClient.rpc, this.fileInfo);
             if(dir === null) return;
             this.showLoading();
-            const id = await submitToAria2(await getTorrentLink(this.link), dir);
+            const id = await submitTorrentLinkToAria2(await getTorrentLink(this.link), dir);
             Tool.setTaskId(this.gid, id);
             this.showMessage("成功");
         } catch (error) {
@@ -2653,7 +2726,7 @@ async function torrentsPopDetail(btButtonBox, gid = GID, token = TOKEN, buttonLe
                                     ariaButton.innerHTML = SVG_LOADING_ICON;
                                     const link = ariaButton.dataset.link;
                                     const torrentGid = parseInt(ariaButton.dataset.gid, 10);
-                                    const taskId = await submitToAria2(await getTorrentLink(link), dir);
+                                    const taskId = await submitTorrentLinkToAria2(await getTorrentLink(link), dir);
                                     Tool.setTaskId(torrentGid, taskId);
                                     ariaButton.innerHTML = "✔";
                                     setTimeout(() => {
