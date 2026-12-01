@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EhPikPakAria2下载助手
 // @namespace    https://github.com/nukewarrior/pikpak-bridge/userscripts
-// @version      1.3.23
+// @version      1.3.24
 // @description  保留 EhAria2 功能，新增将 E-Hentai/ExHentai 磁链推送至 pikpak-bridge
 // @author       xioxin, SchneeHertz; pikpak-bridge contributors
 // @homepage     https://github.com/nukewarrior/pikpak-bridge
@@ -935,11 +935,10 @@ const BRIDGE_TARGET_STYLE = `
     pointer-events: none;
 }
 .aria2helper-aria2-dir-dialog .aria2helper-aria2-dir-history-list {
-    position: absolute;
-    z-index: 10;
-    top: calc(100% + 5px);
-    left: 0;
-    right: 0;
+    /* Fixed positioning lets the popup escape the dialog's overflow-y:auto clip. */
+    position: fixed;
+    z-index: 2147483647;
+    box-sizing: border-box;
     max-height: min(240px, 32vh);
     overflow-y: auto;
     padding: 5px;
@@ -1556,10 +1555,52 @@ function chooseAria2Directory(rpc, fileInfo = null) {
         error.className = 'aria2helper-aria2-dir-error';
         error.setAttribute('role', 'status');
 
+        const positionHistoryList = () => {
+            const rect = field.getBoundingClientRect();
+            const viewportHeight = Math.max(1, Number(window.innerHeight) || 768);
+            const viewportWidth = Math.max(1, Number(window.innerWidth) || 1024);
+            const margin = 8;
+            const gap = 5;
+            const desiredMaxHeight = Math.min(240, viewportHeight * 0.32);
+            const contentHeight = Math.min(Number(historyList.scrollHeight) || desiredMaxHeight, desiredMaxHeight);
+            const spaceBelow = Math.max(0, viewportHeight - rect.bottom - margin);
+            const spaceAbove = Math.max(0, rect.top - margin);
+            // Prefer the normal downward direction when it fits; otherwise open upward.
+            const openAbove = spaceBelow < contentHeight && spaceAbove > spaceBelow;
+            const availableSpace = openAbove ? spaceAbove : spaceBelow;
+            const menuHeight = Math.max(0, Math.min(desiredMaxHeight, availableSpace));
+            const fieldWidth = Number(rect.width) || (rect.right - rect.left);
+            const width = Math.max(0, Math.min(fieldWidth, viewportWidth - margin * 2));
+            const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
+
+            historyList.style.position = 'fixed';
+            historyList.style.zIndex = '2147483647';
+            historyList.style.left = left + 'px';
+            historyList.style.width = width + 'px';
+            historyList.style.maxHeight = menuHeight + 'px';
+            historyList.style.top = openAbove ? 'auto' : (rect.bottom + gap) + 'px';
+            historyList.style.bottom = openAbove ? (viewportHeight - rect.top + gap) + 'px' : 'auto';
+        };
         const setHistoryOpen = open => {
             historyList.hidden = !open;
             historyButton.setAttribute('aria-expanded', String(open));
-            if(open && historyList.firstElementChild) historyList.firstElementChild.focus();
+            if(open) {
+                positionHistoryList();
+                if(historyList.firstElementChild) historyList.firstElementChild.focus();
+            } else {
+                historyList.style.top = '';
+                historyList.style.bottom = '';
+                historyList.style.left = '';
+                historyList.style.width = '';
+                historyList.style.maxHeight = '';
+            }
+        };
+        const onHistoryScroll = () => {
+            // A fixed popup would otherwise detach from its input while the dialog scrolls.
+            if(!historyList.hidden) setHistoryOpen(false);
+        };
+        const onHistoryResize = () => {
+            if(!historyList.hidden) positionHistoryList();
         };
         for(const path of recent) {
             const item = document.createElement('button');
@@ -1600,6 +1641,8 @@ function chooseAria2Directory(rpc, fileInfo = null) {
             closed = true;
             document.removeEventListener('keydown', onKeydown, true);
             document.removeEventListener('pointerdown', onOutsideHistory, true);
+            document.removeEventListener('scroll', onHistoryScroll, true);
+            window.removeEventListener?.('resize', onHistoryResize);
             overlay.remove();
             if(previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
             resolve(value);
@@ -1649,6 +1692,8 @@ function chooseAria2Directory(rpc, fileInfo = null) {
         overlay.appendChild(dialog);
         document.addEventListener('keydown', onKeydown, true);
         document.addEventListener('pointerdown', onOutsideHistory, true);
+        document.addEventListener('scroll', onHistoryScroll, true);
+        window.addEventListener?.('resize', onHistoryResize, {passive:true});
         document.body.appendChild(overlay);
         directory.focus();
     });
