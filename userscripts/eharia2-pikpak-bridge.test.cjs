@@ -223,6 +223,7 @@ function fakeDocument() {
         },
         dispatchKey(event) { listeners.get('keydown')?.(event); },
         dispatchPointer(event) { listeners.get('pointerdown')?.(event); },
+        dispatchScroll(event) { listeners.get('scroll')?.(event); },
         listeners
     };
     return doc;
@@ -614,6 +615,11 @@ test('aria2 directory history popup escapes dialog clipping and flips upward nea
     assert.equal(menu.style.top,'auto','popup opens upward when there is not enough room below');
     assert.equal(menu.style.bottom,'123px');
     assert.equal(menu.style.maxHeight,'180px');
+
+    doc.dispatchScroll({target:menu});
+    assert.equal(menu.hidden,false,'scrolling a long history list must not close the popup');
+    doc.dispatchScroll({target:dialog});
+    assert.equal(menu.hidden,true,'scrolling the dialog closes the fixed popup so it cannot detach from its anchor');
 
     dialog.children[4].children[0].onclick();
     assert.equal(await chooser,null);
