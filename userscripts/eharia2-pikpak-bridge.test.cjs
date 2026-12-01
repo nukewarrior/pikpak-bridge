@@ -692,7 +692,7 @@ test('torrent page aria2 button uploads in-memory torrent bytes and preserves ca
     await pending;
     assert.equal(calls.length,2);
     assert.equal(calls[0].type,'changeGlobalOption');
-    assert.deepEqual(calls[0].options,{'rpc-save-upload-metadata':'false'});
+    assert.deepEqual(JSON.parse(JSON.stringify(calls[0].options)),{'rpc-save-upload-metadata':'false'});
     assert.equal(calls[1].type,'addTorrent');
     assert.deepEqual(calls[1].bytes,Array.from(new Uint8Array(sample.arrayBuffer)));
     assert.equal(calls[1].dir,'/downloads/torrent');
@@ -1827,7 +1827,7 @@ test('direct torrent submission downloads only in the browser and disables aria2
     assert.equal(Buffer.from(rpc[3].params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
     assert.deepEqual(rpc[3].params[2],[]);
     assert.deepEqual(rpc[3].params[3],{dir:'/downloads'});
-    assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc'),['/downloads']);
+    assert.deepEqual(Array.from(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc')),['/downloads']);
     assert.equal(requests.filter(x=>x.method==='GET').length,1,'aria2 must not fetch the E-Hentai URL');
 });
 
