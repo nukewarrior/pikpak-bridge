@@ -234,6 +234,7 @@ function fakeDocument() {
             children: [],
             get firstElementChild() { return this.children[0] || null; },
             contains(node) { return node === this || this.children.some(child => child.contains(node)); },
+            getBoundingClientRect() { return {left:100,right:500,width:400,top:400,bottom:444}; },
             dataset: {},
             style: {},
             classList: {
