@@ -669,7 +669,7 @@ class AriaClientLite {
 
     async addTorrent(torrentBytes, dir = '') {
         const torrent = torrentBytesToBase64(torrentBytes);
-        const response = await this.post(this.rpc, this._addTorrentParameter(torrent, dir));
+        const response = await this.post(this.rpc, this._addTorrentParameter(torrent, dir), {timeout: 30000});
         return this.singleResponseGuard(response);
     }
 
@@ -711,10 +711,11 @@ class AriaClientLite {
         })
     }
 
-    post(url, data = {}) {
+    post(url, data = {}, options = {}) {
         return this.request(url, {
             method: "POST",
             data: JSON.stringify(data),
+            ...options
         });
     }
 
