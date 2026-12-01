@@ -45,7 +45,7 @@
 
 - 关闭「使用磁力链替代种子链接」时，脚本通过浏览器的 `GM_xmlhttpRequest` 获取种子文件内容，只在内存中暂存，并以 Base64 通过 `aria2.addTorrent` 上传；aria2 不需要访问 E-Hentai/ExHentai，也不会下载种子 URL。
 - 开启该选项时，仍按原方式从种子内容计算 BTIH，并通过 `aria2.addUri` 提交磁力链。
-- 为避免 aria2 默认把 RPC 上传的种子元数据写入下载目录，脚本会在首次直接上传前通过 `aria2.changeGlobalOption` 将运行时全局选项 `rpc-save-upload-metadata=false` 关闭，并用 `aria2.getGlobalOption` 验证后才提交。若无法关闭或验证失败，会停止上传，不会冒险留下 `.torrent` 文件。这个选项对当前 aria2 进程是全局生效的，也会影响其他客户端通过 `aria2.addTorrent` 上传的种子；aria2 重启后若要持续保持关闭，请在 `aria2.conf` 中加入 `rpc-save-upload-metadata=false`。
+- 浏览器通过 `GM_xmlhttpRequest` 将 `.torrent` 下载为内存中的 `ArrayBuffer`，再 Base64 编码后调用 `aria2.addTorrent`；**不会在当前浏览器使用的 Mac 上创建或保存 `.torrent` 文件**。上传时只对本次任务设置 `rpc-save-upload-metadata=true`，因此 NAS 上的 aria2 会把 `.torrent` 元数据保存到所选下载目录。该设置是单任务选项，不会修改 aria2 全局配置，也不会影响其他客户端或任务。
 - aria2 的 `--rpc-max-request-size` 默认是 `2M`，而 Base64 会让上传请求比原种子大约增加三分之一。特别大的种子可能超过 RPC 请求上限；可按种子大小将 aria2 的 `rpc-max-request-size` 调高后重启。<https://aria2.github.io/manual/en/html/aria2c.html>
 
 ### aria2 保存目录历史下拉框
@@ -71,7 +71,7 @@
 ## 来源和授权
 
 - 原始作者：xioxin、SchneeHertz；原始项目：[EhTagTranslation/UserScripts](https://github.com/EhTagTranslation/UserScripts)
-- 上游版本：EhAria2 v1.2；本地修改版：v1.3.24
+- 上游版本：EhAria2 v1.2；本地修改版：v1.3.25
 - 衍生脚本保留原作者署名并依照 **GNU GPL v3** 分发，许可证全文见 [LICENSE](LICENSE)。此许可声明针对本目录派生的用户脚本，不改变 `pikpak-bridge` 其他独立代码的授权。
 - 后续可通过脚本头部的 `@updateURL` / `@downloadURL` 从本仓库同步更新。
 
