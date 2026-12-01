@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         EhPikPakAria2下载助手
 // @namespace    https://github.com/nukewarrior/pikpak-bridge/userscripts
-// @version      1.3.22
+// @version      1.3.25
 // @description  保留 EhAria2 功能，新增将 E-Hentai/ExHentai 磁链推送至 pikpak-bridge
 // @author       xioxin, SchneeHertz; pikpak-bridge contributors
 // @homepage     https://github.com/nukewarrior/pikpak-bridge
@@ -90,7 +90,7 @@ const gmc = new GM_config({
         },
         'USE_MAGNET': {
             'label': '使用磁力链替代种子链接',
-            'title': '先将种子转换为磁力链，再发送给Aria2',
+            'title': '开启：推送磁力链；关闭：浏览器获取种子文件并直接上传给 Aria2（不保存种子文件，会关闭当前 aria2 进程的元数据保存选项）',
             'type': 'checkbox',
             'default': false
         },
@@ -667,6 +667,12 @@ class AriaClientLite {
         return this.singleResponseGuard(response);
     }
 
+    async addTorrent(torrentBytes, dir = '') {
+        const torrent = torrentBytesToBase64(torrentBytes);
+        const response = await this.post(this.rpc, this._addTorrentParameter(torrent, dir), {timeout: 30000});
+        return this.singleResponseGuard(response);
+    }
+
     async tellStatus(id) {
         const response = await this.post(this.rpc, this._tellStatusParameter(id));
         return this.singleResponseGuard(response);
@@ -695,10 +701,11 @@ class AriaClientLite {
         })
     }
 
-    post(url, data = {}) {
+    post(url, data = {}, options = {}) {
         return this.request(url, {
             method: "POST",
             data: JSON.stringify(data),
+            ...options
         });
     }
 
@@ -707,7 +714,7 @@ class AriaClientLite {
             throw `不支持的数据格式: ${response.status}`;
         }
         const json = JSON.parse(response.responseText);
-        if(response.status !== 200 && json && json.error) throw `${json.error.code} ${json.error.message}`;
+        if(json && json.error) throw `${json.error.code} ${json.error.message}`;
         if(response.status !== 200) throw `错误: ${response.status}`;
         return json.result;
     }
@@ -726,6 +733,15 @@ class AriaClientLite {
         const opt = {"follow-torrent": 'true'};
         if(dir) opt['dir'] = dir;
         return this._jsonRpcPack('aria2.addUri', [ [url], opt ]);
+    }
+
+    _addTorrentParameter(torrent, dir = '') {
+        const opt = {
+            // Persist the uploaded .torrent on the aria2 server (NAS), never in the browser.
+            'rpc-save-upload-metadata': 'true'
+        };
+        if(dir) opt.dir = dir;
+        return this._jsonRpcPack('aria2.addTorrent', [torrent, [], opt]);
     }
 
     _tellStatusParameter(id) {
@@ -904,11 +920,10 @@ const BRIDGE_TARGET_STYLE = `
     pointer-events: none;
 }
 .aria2helper-aria2-dir-dialog .aria2helper-aria2-dir-history-list {
-    position: absolute;
-    z-index: 10;
-    top: calc(100% + 5px);
-    left: 0;
-    right: 0;
+    /* Fixed positioning lets the popup escape the dialog's overflow-y:auto clip. */
+    position: fixed;
+    z-index: 2147483647;
+    box-sizing: border-box;
     max-height: min(240px, 32vh);
     overflow-y: auto;
     padding: 5px;
@@ -1206,6 +1221,19 @@ function torrentInfoFromBytes(arrayBuffer) {
     return {infoBytes: bytes.subarray(infoRange.start, infoRange.end), announce};
 }
 
+function torrentBytesToBase64(torrentBytes) {
+    const bytes = torrentBytes instanceof Uint8Array ? torrentBytes : new Uint8Array(torrentBytes);
+    if(!bytes.byteLength) throw new Error('种子文件为空');
+
+    // Avoid spreading a large Uint8Array into a single function call.
+    let binary = '';
+    const chunkSize = 0x8000;
+    for(let offset = 0; offset < bytes.length; offset += chunkSize) {
+        binary += String.fromCharCode(...bytes.subarray(offset, offset + chunkSize));
+    }
+    return btoa(binary);
+}
+
 function fetchTorrentBytes(link) {
     let parsed;
     try {
@@ -1307,6 +1335,23 @@ async function submitToAria2(uri, directory) {
     if(!id) throw new Error('aria2 未返回任务 ID，未保存此次目录');
     rememberAria2Directory(ariaClient.rpc, directory);
     return id;
+}
+
+async function submitTorrentToAria2(torrentUrl, directory) {
+    // Fetch as an in-memory ArrayBuffer in the browser, then upload bytes via aria2.addTorrent.
+    // The per-download RPC option saves the metadata on the aria2 server, not on this device.
+    const torrentBytes = await fetchTorrentBytes(torrentUrl);
+    const id = await ariaClient.addTorrent(torrentBytes, directory);
+    if(!id) throw new Error('aria2 未返回任务 ID，未保存此次目录');
+    rememberAria2Directory(ariaClient.rpc, directory);
+    return id;
+}
+
+async function submitTorrentLinkToAria2(link, directory) {
+    if(/^magnet:\?/i.test(String(link || ''))) {
+        return submitToAria2(link, directory);
+    }
+    return submitTorrentToAria2(link, directory);
 }
 
 // Display only metadata that is actually available before a task is created.
@@ -1482,10 +1527,52 @@ function chooseAria2Directory(rpc, fileInfo = null) {
         error.className = 'aria2helper-aria2-dir-error';
         error.setAttribute('role', 'status');
 
+        const positionHistoryList = () => {
+            const rect = field.getBoundingClientRect();
+            const viewportHeight = Math.max(1, Number(window.innerHeight) || 768);
+            const viewportWidth = Math.max(1, Number(window.innerWidth) || 1024);
+            const margin = 8;
+            const gap = 5;
+            const desiredMaxHeight = Math.min(240, viewportHeight * 0.32);
+            const contentHeight = Math.min(Number(historyList.scrollHeight) || desiredMaxHeight, desiredMaxHeight);
+            const spaceBelow = Math.max(0, viewportHeight - rect.bottom - margin);
+            const spaceAbove = Math.max(0, rect.top - margin);
+            // Prefer the normal downward direction when it fits; otherwise open upward.
+            const openAbove = spaceBelow < contentHeight && spaceAbove > spaceBelow;
+            const availableSpace = openAbove ? spaceAbove : spaceBelow;
+            const menuHeight = Math.max(0, Math.min(contentHeight, availableSpace));
+            const fieldWidth = Number(rect.width) || (rect.right - rect.left);
+            const width = Math.max(0, Math.min(fieldWidth, viewportWidth - margin * 2));
+            const left = Math.max(margin, Math.min(rect.left, viewportWidth - width - margin));
+
+            historyList.style.position = 'fixed';
+            historyList.style.zIndex = '2147483647';
+            historyList.style.left = left + 'px';
+            historyList.style.width = width + 'px';
+            historyList.style.maxHeight = menuHeight + 'px';
+            historyList.style.top = openAbove ? 'auto' : (rect.bottom + gap) + 'px';
+            historyList.style.bottom = openAbove ? (viewportHeight - rect.top + gap) + 'px' : 'auto';
+        };
         const setHistoryOpen = open => {
             historyList.hidden = !open;
             historyButton.setAttribute('aria-expanded', String(open));
-            if(open && historyList.firstElementChild) historyList.firstElementChild.focus();
+            if(open) {
+                positionHistoryList();
+                if(historyList.firstElementChild) historyList.firstElementChild.focus();
+            } else {
+                historyList.style.top = '';
+                historyList.style.bottom = '';
+                historyList.style.left = '';
+                historyList.style.width = '';
+                historyList.style.maxHeight = '';
+            }
+        };
+        const onHistoryScroll = event => {
+            // Keep the popup open when its own long list scrolls; close if its anchor scrolls away.
+            if(!historyList.hidden && !historyList.contains(event.target)) setHistoryOpen(false);
+        };
+        const onHistoryResize = () => {
+            if(!historyList.hidden) positionHistoryList();
         };
         for(const path of recent) {
             const item = document.createElement('button');
@@ -1526,6 +1613,8 @@ function chooseAria2Directory(rpc, fileInfo = null) {
             closed = true;
             document.removeEventListener('keydown', onKeydown, true);
             document.removeEventListener('pointerdown', onOutsideHistory, true);
+            document.removeEventListener('scroll', onHistoryScroll, true);
+            window.removeEventListener?.('resize', onHistoryResize);
             overlay.remove();
             if(previousFocus && typeof previousFocus.focus === 'function') previousFocus.focus();
             resolve(value);
@@ -1575,6 +1664,8 @@ function chooseAria2Directory(rpc, fileInfo = null) {
         overlay.appendChild(dialog);
         document.addEventListener('keydown', onKeydown, true);
         document.addEventListener('pointerdown', onOutsideHistory, true);
+        document.addEventListener('scroll', onHistoryScroll, true);
+        window.addEventListener?.('resize', onHistoryResize, {passive:true});
         document.body.appendChild(overlay);
         directory.focus();
     });
@@ -1828,7 +1919,7 @@ class SendTaskButton {
             const dir = await chooseAria2Directory(ariaClient.rpc, this.fileInfo);
             if(dir === null) return;
             this.showLoading();
-            const id = await submitToAria2(await getTorrentLink(this.link), dir);
+            const id = await submitTorrentLinkToAria2(await getTorrentLink(this.link), dir);
             Tool.setTaskId(this.gid, id);
             this.showMessage("成功");
         } catch (error) {
@@ -2653,7 +2744,7 @@ async function torrentsPopDetail(btButtonBox, gid = GID, token = TOKEN, buttonLe
                                     ariaButton.innerHTML = SVG_LOADING_ICON;
                                     const link = ariaButton.dataset.link;
                                     const torrentGid = parseInt(ariaButton.dataset.gid, 10);
-                                    const taskId = await submitToAria2(await getTorrentLink(link), dir);
+                                    const taskId = await submitTorrentLinkToAria2(await getTorrentLink(link), dir);
                                     Tool.setTaskId(torrentGid, taskId);
                                     ariaButton.innerHTML = "✔";
                                     setTimeout(() => {

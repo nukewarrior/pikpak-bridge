@@ -30,6 +30,7 @@ function createHarness(respond, storage = new Map()) {
         URL,
         TextDecoder,
         crypto: webcrypto,
+        btoa: binary => Buffer.from(binary, 'binary').toString('base64'),
         window: {location: {
             host: 'e-hentai.org', href: 'https://e-hentai.org/g/123/abc/',
             pathname: '/g/123/abc/'
@@ -222,6 +223,7 @@ function fakeDocument() {
         },
         dispatchKey(event) { listeners.get('keydown')?.(event); },
         dispatchPointer(event) { listeners.get('pointerdown')?.(event); },
+        dispatchScroll(event) { listeners.get('scroll')?.(event); },
         listeners
     };
     return doc;
@@ -232,6 +234,7 @@ function fakeDocument() {
             children: [],
             get firstElementChild() { return this.children[0] || null; },
             contains(node) { return node === this || this.children.some(child => child.contains(node)); },
+            getBoundingClientRect() { return {left:100,right:500,width:400,top:400,bottom:444}; },
             dataset: {},
             style: {},
             classList: {
@@ -590,6 +593,40 @@ test('aria2 compact directory row opens clock history, fills selected path and s
     assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:rpc1'),['/downloads/last','/downloads/old'], 'choosing without accepted download should not modify history');
 });
 
+test('aria2 directory history popup escapes dialog clipping and flips upward near the viewport bottom', async () => {
+    const {ctx}=createHarness(()=>{},new Map([['ARIA2_DIR_HISTORY:rpc-popup',['/dir/one','/dir/two','/dir/three']]]));
+    const doc=fakeDocument();ctx.document=doc;
+    const chooser=evaluate(ctx,"chooseAria2Directory('rpc-popup')");
+    await waitForDialog(doc);
+    const dialog=doc.body.children[0].children[0];
+    const field=dialog.children[2];
+    const clock=field.children[1];
+    const menu=field.children[2];
+
+    // Simulate the input row being close to the bottom of the viewport.
+    field.getBoundingClientRect=()=>({left:100,right:660,width:560,top:650,bottom:694});
+    menu.scrollHeight=180;
+    clock.onclick();
+
+    assert.equal(menu.hidden,false);
+    assert.equal(menu.style.position,'fixed','popup must escape the scrollable dialog clipping region');
+    assert.equal(menu.style.zIndex,'2147483647');
+    assert.equal(menu.style.left,'100px');
+    assert.equal(menu.style.width,'560px');
+    assert.equal(menu.style.top,'auto','popup opens upward when there is not enough room below');
+    assert.equal(menu.style.bottom,'123px');
+    assert.equal(menu.style.maxHeight,'180px');
+
+    doc.dispatchScroll({target:menu});
+    assert.equal(menu.hidden,false,'scrolling a long history list must not close the popup');
+    doc.dispatchScroll({target:dialog});
+    assert.equal(menu.hidden,true,'scrolling the dialog closes the fixed popup so it cannot detach from its anchor');
+
+    dialog.children[4].children[0].onclick();
+    assert.equal(await chooser,null);
+    assert.equal(doc.listeners.size,0,'scroll and pointer listeners are removed when the dialog closes');
+});
+
 test('aria2 history popup toggles, Escape closes menu first and outside click dismisses popup', async () => {
     const {ctx}=createHarness(()=>{},new Map([['ARIA2_DIR_HISTORY:rpc2',['/d1','/d2']]]));
     const doc=fakeDocument();ctx.document=doc;
@@ -653,12 +690,24 @@ test('failed aria2 RPC preserves directory history and does not report success',
     assert.deepEqual(storage.get('ARIA2_DIR_HISTORY:rpc1'),['/downloads/last']);
 });
 
-test('torrent page aria2 button prompts for directory and preserves cancellation and success behavior', async () => {
-    const {ctx,storage,config}=createHarness(()=>{});
+test('torrent page aria2 button uploads in-memory torrent bytes and preserves cancellation behavior', async () => {
+    const sample=exampleTorrent();
+    const {ctx,storage,config}=createHarness(req=>{
+        if(req.responseType==='arraybuffer') req.onload({status:200,response:sample.arrayBuffer});
+    });
     config.ARIA2_RPC='https://aria2.example.test/jsonrpc';
     const doc=fakeDocument();ctx.document=doc;
     const calls=[];
-    ctx.aria2Mock={rpc:'rpc1',addUri(uri,dir){calls.push({uri,dir});return Promise.resolve('gid-123');}};
+    ctx.aria2Mock={
+        rpc:'rpc1',
+        getGlobalOption(){throw new Error('must not read or change aria2 global options');},
+        changeGlobalOption(){throw new Error('must not change aria2 global options');},
+        addTorrent(bytes,dir){
+            calls.push({type:'addTorrent',bytes:Array.from(new Uint8Array(bytes)),dir});
+            return Promise.resolve('gid-123');
+        },
+        addUri(){throw new Error('torrent URL must not be submitted with addUri');}
+    };
     evaluate(ctx,'ariaClient = aria2Mock');
     const obj={
         gid:789,link:'https://e-hentai.org/torrent/789/abc.torrent',
@@ -672,7 +721,9 @@ test('torrent page aria2 button prompts for directory and preserves cancellation
     dialog.children[2].children[0].value='/downloads/torrent';
     dialog.children[4].children[1].onclick();
     await pending;
-    assert.equal(calls.length,1);
+    assert.equal(calls.length,1,'only the per-task addTorrent RPC is sent');
+    assert.equal(calls[0].type,'addTorrent');
+    assert.deepEqual(calls[0].bytes,Array.from(new Uint8Array(sample.arrayBuffer)));
     assert.equal(calls[0].dir,'/downloads/torrent');
     assert.equal(obj.message,'成功');
     assert.equal(storage.get('ARIA2_DIR_HISTORY:rpc1')[0],'/downloads/torrent');
@@ -704,7 +755,7 @@ test('aria2 popup download uses interactive directory instead of hidden ARIA2_DI
     assert.doesNotMatch(script, /gmc\.get\('ARIA2_DIR'\)/);
     assert.match(script,/const ariaButton = event\.target\.closest && event\.target\.closest\('\.bt-download-button'\)/);
     assert.match(script,/await chooseAria2Directory\(ariaClient\.rpc, info\)/);
-    assert.match(script,/const taskId = await submitToAria2\(await getTorrentLink\(link\), dir\)/);
+    assert.match(script,/const taskId = await submitTorrentLinkToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script,/const taskId = await submitToAria2\(downloadLink, dir\)/);
 });
 
@@ -1232,7 +1283,7 @@ test('torrent action CSS fixes 8px spacing, circle size and icon centering', () 
 test('torrent page and popup preserve aria2 and add separate Bridge entries', () => {
     assert.match(script, /this\.bridgeButton\.onclick = \(\) => sendTorrentToBridge\(this\.link, this\.bridgeButton, this\.fileInfo\)/);
     assert.match(script, /const bridgeButton = event\.target\.closest/);
-    assert.match(script, /submitToAria2\(await getTorrentLink\(link\), dir\)/);
+    assert.match(script, /submitTorrentLinkToAria2\(await getTorrentLink\(link\), dir\)/);
     assert.match(script, /class="aria2helper-one-click bt-bridge-button bt"/);
     assert.match(script, /@connect\s+\*/);
     assert.match(script, /event\.target\.closest\('.bt-copy-button'\)/);
@@ -1747,3 +1798,96 @@ test('aria2 magnet mode fails closed instead of submitting the torrent URL on co
     );
     assert.equal(requests.length, 1);
 });
+
+
+test('aria2 addTorrent sends the exact torrent bytes as Base64 with auth and directory options', async () => {
+    const sample=exampleTorrent();
+    const {ctx,requests}=createHarness(req=>{
+        const body=JSON.parse(req.data);
+        req.onload({status:200,responseType:'json',responseText:JSON.stringify({result:'gid-uploaded'})});
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'rpc-secret'})");
+    const result=await evaluate(ctx,'ariaClient.addTorrent(' + JSON.stringify(Array.from(new Uint8Array(sample.arrayBuffer))) + ', \'/downloads/test\')');
+    assert.equal(result,'gid-uploaded');
+    assert.equal(requests.length,1);
+    const body=JSON.parse(requests[0].data);
+    assert.equal(body.method,'aria2.addTorrent');
+    assert.equal(requests[0].timeout,30000,'large Base64 uploads get a longer RPC timeout');
+    assert.equal(body.params[0],'token:rpc-secret');
+    assert.equal(Buffer.from(body.params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
+    assert.deepEqual(body.params[2],[]);
+    assert.deepEqual(body.params[3],{
+        dir:'/downloads/test',
+        'rpc-save-upload-metadata':'true'
+    },'torrent metadata is saved on the aria2 server for this task only');
+});
+
+test('direct torrent submission keeps torrent bytes in browser memory and saves metadata on aria2 per task', async () => {
+    const sample=exampleTorrent();
+    const requests=[];
+    const {ctx,storage}=createHarness(req=>{
+        requests.push(req);
+        if(req.responseType==='arraybuffer') {
+            req.onload({status:200,response:sample.arrayBuffer});
+            return;
+        }
+        const body=JSON.parse(req.data);
+        if(body.method==='aria2.addTorrent') {
+            req.onload({status:200,responseType:'json',responseText:'{"result":"gid-direct-torrent"}'});
+        } else {
+            throw new Error('direct upload must not change aria2 global settings: ' + body.method);
+        }
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'https://aria2.example.test/jsonrpc',secret:'secret'})");
+    const gid=await evaluate(ctx,"submitTorrentToAria2('https://e-hentai.org/torrent/123/test.torrent','/downloads')");
+    assert.equal(gid,'gid-direct-torrent');
+    assert.equal(requests[0].method,'GET');
+    assert.equal(requests[0].responseType,'arraybuffer');
+    assert.equal(requests[0].url,'https://e-hentai.org/torrent/123/test.torrent');
+    const rpc=requests.filter(x=>x.method==='POST').map(x=>JSON.parse(x.data));
+    assert.deepEqual(rpc.map(x=>x.method),['aria2.addTorrent']);
+    assert.equal(rpc[0].params[0],'token:secret');
+    assert.equal(Buffer.from(rpc[0].params[1],'base64').toString('hex'),Buffer.from(sample.arrayBuffer).toString('hex'));
+    assert.deepEqual(rpc[0].params[2],[]);
+    assert.deepEqual(rpc[0].params[3],{
+        dir:'/downloads',
+        'rpc-save-upload-metadata':'true'
+    });
+    assert.deepEqual(Array.from(storage.get('ARIA2_DIR_HISTORY:https://aria2.example.test/jsonrpc')),['/downloads']);
+    assert.equal(requests.filter(x=>x.method==='GET').length,1,'aria2 must not fetch the E-Hentai URL');
+});
+
+test('magnet submission still uses addUri without uploading torrent metadata', async () => {
+    const calls=[];
+    const {ctx}=createHarness(()=>{});
+    ctx.aria2Mock={
+        rpc:'rpc1',
+        addUri(uri,dir){calls.push({method:'addUri',uri,dir});return Promise.resolve('gid-magnet');},
+        addTorrent(){throw new Error('magnet must not call addTorrent');}
+    };
+    evaluate(ctx,'ariaClient = aria2Mock');
+    const gid=await evaluate(ctx,"submitTorrentLinkToAria2('magnet:?xt=urn:btih:" + hexHash + "','/downloads')");
+    assert.equal(gid,'gid-magnet');
+    assert.deepEqual(calls,[{method:'addUri',uri:'magnet:?xt=urn:btih:'+hexHash,dir:'/downloads'}]);
+});
+
+
+test('torrent Base64 encoding handles payloads larger than a single conversion chunk', () => {
+    const {ctx}=createHarness(()=>{});
+    const bytes=Uint8Array.from({length:100000},(_,index)=>index%256);
+    ctx.largeTorrentBytes=Array.from(bytes);
+    const encoded=evaluate(ctx,'torrentBytesToBase64(largeTorrentBytes)');
+    assert.equal(Buffer.from(encoded,'base64').toString('hex'),Buffer.from(bytes).toString('hex'));
+});
+
+test('aria2 JSON-RPC errors returned with HTTP 200 are surfaced instead of becoming an empty GID', async () => {
+    const {ctx}=createHarness(req=>{
+        req.onload({status:200,responseType:'json',responseText:'{"error":{"code":28,"message":"Unrecognized option"}}'});
+    });
+    evaluate(ctx,"ariaClient = new AriaClientLite({rpc:'rpc1'})");
+    await assert.rejects(
+        evaluate(ctx,"ariaClient.addTorrent([1,2,3],'/downloads')"),
+        /28 Unrecognized option/
+    );
+});
+
